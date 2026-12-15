@@ -49,6 +49,8 @@ Pass the previous turn's state back to the same Pi agent instance and sample sto
 
 To attach on the first headless call, pass `resume_session_id` with the persisted UUID from the journal header. Use the original sandbox, user, and working directory. Inspect looks for a single matching journal in the user's managed `/tmp/inspect-pi-*/` directories and loads the original instructions from the adjacent `system.txt`. Pi reuses the session's installed skills. A missing journal or carrier, or more than one matching journal, prevents attachment. Before each attached launch, Inspect checks that the journal still contains the requested UUID.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`. An `InfoEvent` from `pi` marks each launch with the same ID. A new session's ID is known only once the launch exits, so a first launch's events carry the ID once that launch ends.
+
 The integration isolates Pi's configuration, disables telemetry, uses offline mode to avoid update checks, and disables extensions, automatic skill discovery, prompt templates, and themes. Supplied skills are installed in the isolated Pi directory. Different Pi agent instances have separate sessions, but Pi also reads project instruction files as described by `agents_md` above. Login is not needed for the bridge.
 
 For long model calls, the bridge returns a complete response rather than streaming it. The integration sets Pi's `httpIdleTimeoutMs` to `0` and Bun's `BUN_CONFIG_HTTP_IDLE_TIMEOUT` to `86400` seconds to avoid idle timeouts; Inspect still controls model call timeouts.

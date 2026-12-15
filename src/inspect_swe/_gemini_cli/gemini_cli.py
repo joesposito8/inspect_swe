@@ -15,6 +15,7 @@ from inspect_ai.agent import (
     sandbox_agent_bridge,
 )
 from inspect_ai.model import GenerateFilter, Model
+from inspect_ai.model._model import ModelEventSink
 from inspect_ai.scorer import score
 from inspect_ai.tool import MCPServerConfig, Skill, Tool, install_skills, read_skills
 from inspect_ai.tool._mcp._config import MCPServerConfigHTTP
@@ -36,6 +37,7 @@ from inspect_swe._util.mcp_ready import (
     wait_for_mcp_endpoints,
 )
 from inspect_swe._util.messages import build_user_prompt, system_texts
+from inspect_swe._util.model_event_sink import SessionEvents
 from inspect_swe._util.path import join_path
 from inspect_swe._util.sandbox import (
     check_agent_launch_limits,
@@ -62,7 +64,10 @@ from .models import (
 
 
 def build_gemini_filter(
-    filter: GenerateFilter | None, gemini_model: str
+    filter: GenerateFilter | None,
+    gemini_model: str,
+    *,
+    sink: ModelEventSink | None = None,
 ) -> ModelFilter:
     """Gemini CLI bridge filter: agent-context classification by requested slug.
 
@@ -99,7 +104,9 @@ def build_gemini_filter(
         for slug, kind in GEMINI_UTILITY_MODEL_KINDS.items()
         if slug not in root_slugs
     }
-    return classify_filter(filter, slug_map_classifier(root_slugs, kind_by_slug))
+    return classify_filter(
+        filter, slug_map_classifier(root_slugs, kind_by_slug), sink=sink
+    )
 
 
 @agent
@@ -212,17 +219,19 @@ def gemini_cli(
 
         # determine port (shared across all agent types in the sandbox)
         port = next_bridge_port(sandbox_env(sandbox))
+        sessions = SessionEvents("gemini_cli")
 
         async with sandbox_agent_bridge(
             state,
             model=model,
             model_aliases=model_aliases,
-            filter=build_gemini_filter(filter, gemini_model),
+            filter=build_gemini_filter(filter, gemini_model, sink=sessions),
             sandbox=sandbox,
             retry_refusals=retry_refusals,
             port=port,
             bridged_tools=bridged_tools_specs,
             web_search=web_search,
+            model_event_sink=sessions,
         ) as bridge:
             # resolve sandbox
             sbox = sandbox_env(sandbox)
@@ -393,6 +402,7 @@ def gemini_cli(
                             user,
                         )
                     check_agent_launch_limits()
+                    sessions.begin_launch(session_id)
                     proc = await sbox.exec_remote(
                         cmd=["bash", "-c", 'exec 0</dev/null; "$@"', "bash"]
                         + agent_cmd,
@@ -419,10 +429,12 @@ def gemini_cli(
                                 return
                             if session_id is None:
                                 session_id = reported_session_id
+                                sessions.record_session(session_id)
                                 store().set(session_key, session_id)
                                 store().set(home_key, gemini_home)
 
                     result = await collect_jsonl_output(proc, capture_session)
+                    sessions.end_launch()
                     if debug:
                         debug_output.extend((result.stdout, result.stderr))
 

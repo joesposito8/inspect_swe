@@ -53,6 +53,8 @@ Pass the previous turn's state back to the same `kimi_code()` agent to resume it
 
 To resume an existing session on the first headless call, pass its native ID as `resume_session_id`. Use the `session_<uuid>` directory name under `sessions/` and the original home and working directory. For a session created with an earlier version that stored its journal under the sandbox account's home despite a `HOME` override, set `home_dir` or `KIMI_CODE_HOME` to that original native directory. Give overlapping agents distinct homes when setting `home_dir` yourself. The agent raises before launch if it cannot find the session.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`. An `InfoEvent` from `kimi_code` marks each launch with the same ID. A new session's ID is known only once the launch exits, so a first launch's events carry the ID once that launch ends.
+
 ## Tool Repetition Reminders
 
 The {{< meta agent_name >}} CLI appends escalating `<system-reminder>` notes to tool results when it detects the same tool call repeated several times in a row. Since re-polling an identical read-only command is often legitimate in long-running tasks (e.g. waiting for a build to finish), the `kimi_code()` agent strips the first two escalation tiers of these reminders before the bridged model sees them (so they also don't appear in the transcript). The final tier — which instructs the model to write its final response, and precedes {{< meta agent_name >}} force-stopping the turn at 12 repetitions — is passed through unchanged so the model can wrap up gracefully.

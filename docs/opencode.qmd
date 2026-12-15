@@ -58,6 +58,8 @@ Pass the previous turn's state back to the same `opencode()` agent to resume its
 
 To resume an existing session on the first headless call, pass its native ID as `resume_session_id`. Use the saved `ses_` ID. Keep the original OpenCode database and `~/.config/opencode/inspect-instructions` directory. The sandbox needs `python3` with `sqlite3` to check the database. Set `env["OPENCODE_DB"]` for a non-default database filename. The agent raises before launch if it cannot find the session.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`, sub-agent requests included. An `InfoEvent` from `opencode` marks each launch with the same ID. A new session's ID is known only once the launch exits, so a first launch's events carry the ID once that launch ends.
+
 ## Installation
 
 By default, the agent will download the current latest version of {{< meta agent_name >}} and copy it to the sandbox. You can override this behaviour using the `version` option:

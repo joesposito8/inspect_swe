@@ -7,6 +7,9 @@ from typing import Any
 from unittest.mock import create_autospec
 
 import pytest
+from inspect_ai.event import InfoEvent, ModelEvent
+from inspect_ai.log import transcript
+from inspect_ai.log._transcript import Transcript, init_transcript
 from inspect_ai.model import ModelUsage
 from inspect_ai.util import (
     ExecResult,
@@ -18,6 +21,7 @@ from inspect_ai.util import (
 )
 from inspect_ai.util._limit import record_model_usage
 from inspect_ai.util._store import init_subtask_store
+from inspect_swe._util.model_event_sink import SessionEvents
 from inspect_swe._util.sandbox import check_agent_launch_limits, resolve_sandbox_home
 from inspect_swe._util.session import (
     find_session_files,
@@ -26,6 +30,8 @@ from inspect_swe._util.session import (
     owned_session_id,
     validate_resume_session_id,
 )
+
+from tests.conftest import emit_model_event
 
 SESSION_UUID = "18e430c0-c8b0-4370-bc9b-dc088173df61"
 
@@ -86,6 +92,47 @@ def test_missing_session_error_names_the_missing_state() -> None:
     assert str(missing_session_error("Agent", SESSION_UUID)) == (
         f"Cannot resume Agent: session {SESSION_UUID} is missing."
     )
+
+
+def test_launch_events_carry_the_session_once_it_is_known() -> None:
+    init_transcript(Transcript())
+    sessions = SessionEvents("agent")
+    assert emit_model_event(sessions, []).metadata is None
+    sessions.begin_launch()
+    early = emit_model_event(sessions, [])
+    assert early.metadata is None
+    sessions.record_session(SESSION_UUID)
+    assert early.metadata == {"native_session_id": SESSION_UUID}
+    stamped = {"native_session_id": SESSION_UUID}
+    assert emit_model_event(sessions, []).metadata == stamped
+    # recording the same session again, as a resumed launch's report does
+    sessions.record_session(SESSION_UUID)
+    assert [
+        event.data
+        for event in transcript().history.events_from(0)
+        if isinstance(event, InfoEvent)
+    ] == [{"session_id": SESSION_UUID}]
+    assert [
+        event.metadata
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ] == [None, stamped, stamped]
+    sessions.end_launch()
+    assert emit_model_event(sessions, []).metadata is None
+
+
+def test_launch_with_a_known_session_records_it_on_opening() -> None:
+    init_transcript(Transcript())
+    sessions = SessionEvents("agent")
+    sessions.begin_launch(SESSION_UUID)
+    assert emit_model_event(sessions, []).metadata == {
+        "native_session_id": SESSION_UUID
+    }
+    assert [
+        event.data
+        for event in transcript().history.events_from(0)
+        if isinstance(event, InfoEvent)
+    ] == [{"session_id": SESSION_UUID}]
 
 
 @pytest.mark.parametrize(

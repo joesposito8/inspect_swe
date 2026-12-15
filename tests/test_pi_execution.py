@@ -2,13 +2,16 @@ import importlib
 import json
 import re
 import shlex
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
 import pytest
 from inspect_ai.agent import AgentState
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
+from inspect_ai.log._transcript import Transcript, init_transcript
 from inspect_ai.model import (
     ChatMessageAssistant,
     ChatMessageSystem,
@@ -23,6 +26,8 @@ from inspect_ai.tool import Skill
 from inspect_ai.util import ExecResult, SandboxEnvironment, Store, store
 from inspect_ai.util._sandbox import ExecRemoteAwaitableOptions
 from inspect_ai.util._store import init_subtask_store
+
+from tests.conftest import emit_model_event
 
 pi_module = importlib.import_module("inspect_swe._pi.pi")
 PROMPT = '@literal "quoted"\n\nDo not expand $HOME or `echo hi`.'
@@ -47,6 +52,7 @@ class RecordingSandbox(SandboxEnvironment):
         ] = []
         self.delete_session_on_prompt = False
         self.first_native_id: str | None = None
+        self.on_launch: Callable[[Any], None] | None = None
 
     def journal_path(self) -> str:
         return next(path for path in self.files if path.endswith("/session.jsonl"))
@@ -108,6 +114,8 @@ class RecordingSandbox(SandboxEnvironment):
                 json.dumps(header | {"id": self.first_native_id}) + "\n"
             )
         self.remote.append((cmd, options, self.files[cmd[4]]))
+        if self.on_launch is not None:
+            self.on_launch(self)
         return Result(
             '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}\n{"type":"agent_end"}\n'
         )
@@ -138,7 +146,7 @@ def pi_execution(monkeypatch: pytest.MonkeyPatch) -> PiExecution:
 
     @asynccontextmanager
     async def bridge(state: AgentState, **kwargs: Any) -> AsyncIterator[Any]:
-        bridge_calls.append(kwargs)
+        bridge_calls.append({"state": state, **kwargs})
         yield type("Bridge", (), {"port": 4321, "state": state})()
 
     async def install(**kwargs: Any) -> str:
@@ -333,6 +341,38 @@ async def test_pi_executes_and_resumes(
             "PI_TELEMETRY": "0",
             "BUN_CONFIG_HTTP_IDLE_TIMEOUT": "86400",
         } | ({"CUSTOM": "value"} if optional else {})
+
+
+async def test_pi_model_events_record_native_session(pi_execution: PiExecution) -> None:
+    sbox, _, bridge_calls, _, _ = pi_execution
+
+    def request(sandbox: RecordingSandbox) -> None:
+        assert bridge_calls[-1]["model_event_sink"] is not None
+        emit_model_event(
+            bridge_calls[-1]["model_event_sink"],
+            list(bridge_calls[-1]["state"].messages),
+        )
+
+    init_transcript(Transcript())
+    sbox.on_launch = request
+    agent = pi_module.pi()
+    state = AgentState(messages=[ChatMessageUser(content=PROMPT)])
+    await agent(state)
+    native_id = json.loads(sbox.files[sbox.journal_path()])["id"]
+    state.messages.extend(
+        [ChatMessageAssistant(content="First answer"), ChatMessageUser(content="Next")]
+    )
+    await agent(state)
+
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        native_id,
+        native_id,
+    ]
 
 
 @pytest.mark.parametrize("mode", ["follow-up", "retry", "retry-staging"])

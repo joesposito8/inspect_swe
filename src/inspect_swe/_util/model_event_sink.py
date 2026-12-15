@@ -28,6 +28,9 @@ the bridge's own, and marks the sink's `on_complete` for it. Its output reaches
 the agent only if the filter returns it, so the sink leaves delegation tracking
 to `on_filter_output` there rather than registering tool calls the agent may
 never see.
+
+`SessionEvents`: the native session ID of an agent's headless launch, kept on
+that launch's `ModelEvent`s.
 """
 
 from collections.abc import Iterator
@@ -36,6 +39,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from inspect_ai.agent import current_bridge_request
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
 
 _started: ContextVar[object | None] = ContextVar(
     "inspect_swe_model_event_sink_started", default=None
@@ -142,3 +147,80 @@ def filter_generation(sink: object) -> Iterator[None]:
 def in_filter_generation(sink: object) -> bool:
     """Whether `sink` is completing a generation the user's filter ran itself."""
     return _filter_generation.get() is sink
+
+
+SESSION_ID_KEY = "native_session_id"
+"""`ModelEvent.metadata` key holding the native session ID of the launch that made the request."""
+
+
+class SessionEvents:
+    """The native session ID of an agent's headless launch, kept on its `ModelEvent`s.
+
+    An adapter with its own sink calls `stamp` on each event before emitting it.
+    One without passes an instance to the bridge as its `ModelEventSink`: it
+    records each event as the bridge would, in the span current at the call.
+
+    Most agents report their session only after the launch's first model
+    requests, and some only as they exit, so events are never held for the ID.
+    Each reaches the transcript when it did before, and `record_session`
+    updates the launch's earlier events once the ID is known.
+    """
+
+    def __init__(self, source: str) -> None:
+        """`source` names the adapter on the transcript record of each launch's ID."""
+        self._source = source
+        # the open launch's events made before its ID is known; None when no
+        # headless launch is open, so centaur requests are never collected
+        self._unidentified: list[ModelEvent] | None = None
+        self._session_id: str | None = None
+
+    def begin_launch(self, session_id: str | None = None) -> None:
+        """Open a headless launch. `session_id` is its native ID, when known."""
+        self._unidentified = []
+        self._session_id = None
+        if session_id:
+            self.record_session(session_id)
+
+    def end_launch(self) -> None:
+        """Close the open launch, dropping the events it left without an ID."""
+        self._unidentified = None
+        self._session_id = None
+
+    def record_session(self, session_id: str) -> None:
+        """Give the open launch its native session ID.
+
+        Events the launch made before this are updated in the transcript, and
+        its later events carry the ID from the start. Also writes an `InfoEvent`
+        naming the session, which is the transcript's record of the launch.
+        """
+        if self._unidentified is None or session_id == self._session_id:
+            return
+        self._session_id = session_id
+        for event in self._unidentified:
+            self._stamp(event, session_id)
+            transcript()._event_updated(event)
+        self._unidentified.clear()
+        transcript().info({"session_id": session_id}, source=self._source)
+
+    @staticmethod
+    def _stamp(event: ModelEvent, session_id: str) -> None:
+        event.metadata = {**(event.metadata or {}), SESSION_ID_KEY: session_id}
+
+    def stamp(self, event: ModelEvent) -> None:
+        """Give a pending event the launch's ID, or keep it for `record_session`.
+
+        Outside a headless launch the event is left alone.
+        """
+        if self._session_id is not None:
+            self._stamp(event, self._session_id)
+        elif self._unidentified is not None:
+            self._unidentified.append(event)
+
+    # ModelEventSink callbacks for an adapter without its own sink
+
+    def on_pending(self, event: ModelEvent) -> None:
+        self.stamp(event)
+        transcript()._event(event)
+
+    def on_complete(self, event: ModelEvent) -> None:
+        transcript()._event_updated(event)

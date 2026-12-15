@@ -52,6 +52,8 @@ Each new conversation gets its own Gemini home under `$HOME/.inspect-gemini/` in
 
 To resume an existing session on the first headless call, pass its native ID as `resume_session_id`. Use the session journal's UUID and the original working directory. Inspect searches the homes it created under `$HOME/.inspect-gemini/`. For a caller-managed home, set a nonempty `env["GEMINI_CLI_HOME"]` to the original directory containing `.gemini/`. Give agents distinct homes when they share a workspace. The agent raises before launch if it cannot find the session.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`, sub-agent requests included. An `InfoEvent` from `gemini_cli` marks each launch with the same ID. The first request can finish before Gemini reports a new session's ID, so its event is updated with the ID once it arrives.
+
 ## Installation
 
 By default, the agent will download the `"latest"` version of {{< meta agent_name >}} described below and copy it to the sandbox. You can override this behaviour using the `version` option:

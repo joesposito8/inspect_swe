@@ -67,6 +67,7 @@ from inspect_ai.util._span import current_span_id
 
 from ..._util.model_event_sink import (
     Decision,
+    SessionEvents,
     in_filter_generation,
     mark_started,
     remember_decision,
@@ -169,6 +170,8 @@ class CodexConsumer(ModelEventSink):
         # so its summary is a new boundary even if its text repeats the last.
         self._compacting: set[str] = set()
 
+        self.sessions = SessionEvents("codex_cli")
+
     @property
     def outer_span_id(self) -> str | None:
         """Span for main-agent attribution, resolved at emission time.
@@ -199,6 +202,7 @@ class CodexConsumer(ModelEventSink):
         self._final_answers.clear()
         self._compactions.clear()
         self._compacting.clear()
+        self.sessions.end_launch()
 
     # ------------------------------------------------------------------
     # ModelEventSink callbacks (called from the bridge)
@@ -225,6 +229,7 @@ class CodexConsumer(ModelEventSink):
             )
 
         self._emitted_events.add(id(event))
+        self.sessions.stamp(event)
         transcript()._event(event)
 
     def on_complete(self, event: ModelEvent) -> None:

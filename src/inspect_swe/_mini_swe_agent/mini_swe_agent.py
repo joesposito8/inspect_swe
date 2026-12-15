@@ -19,6 +19,7 @@ from inspect_ai.model import (
     ModelName,
     get_model,
 )
+from inspect_ai.model._model import ModelEventSink
 from inspect_ai.scorer import score
 from inspect_ai.util import sandbox as sandbox_env
 from inspect_ai.util import store
@@ -30,6 +31,7 @@ from .._util.agentwheel import AgentWheelSource, ensure_agent_wheel_installed
 from .._util.centaur import CentaurOptions, run_centaur
 from .._util.identity import refuse_sandbox_identity
 from .._util.messages import build_user_prompt, system_texts
+from .._util.model_event_sink import SessionEvents
 from .._util.sandbox import (
     check_agent_launch_limits,
     next_bridge_port,
@@ -58,9 +60,11 @@ MINI_SWE_AGENT_SOURCE = AgentWheelSource(
 )
 
 
-def build_mini_swe_filter(filter: GenerateFilter | None) -> ModelFilter:
+def build_mini_swe_filter(
+    filter: GenerateFilter | None, *, sink: ModelEventSink | None = None
+) -> ModelFilter:
     """mini-swe-agent bridge filter: static root agent context."""
-    return classify_filter(filter, static_root_classifier)
+    return classify_filter(filter, static_root_classifier, sink=sink)
 
 
 @agent
@@ -177,16 +181,18 @@ def mini_swe_agent(
 
         bridge_model = get_model(model)
         inspect_aliases: dict[str, str | Model] = {inspect_model: bridge_model}
+        sessions = SessionEvents("mini_swe_agent")
 
         async with sandbox_agent_bridge(
             state,
             model=inspect_model,
             model_aliases=inspect_aliases | (model_aliases or {}),
-            filter=build_mini_swe_filter(filter),
+            filter=build_mini_swe_filter(filter, sink=sessions),
             sandbox=sandbox,
             retry_refusals=retry_refusals,
             compaction=compaction,
             port=port,
+            model_event_sink=sessions,
         ) as bridge:
             # resolve working directory (home dir if sandbox default is '/')
             agent_cwd = await resolve_agent_cwd(sbox, user, cwd)
@@ -265,6 +271,7 @@ def mini_swe_agent(
                         ),
                     }
                     check_agent_launch_limits()
+                    sessions.begin_launch(session_id)
                     result = await sbox.exec_remote(
                         cmd=_unattended_cmd(cmd + ["--task", agent_prompt]),
                         options=ExecRemoteAwaitableOptions(
@@ -289,6 +296,7 @@ def mini_swe_agent(
                             f"stderr: {result.stderr}"
                         )
                     store().set(session_key, session_id)
+                    sessions.end_launch()
 
                     # exit if we are at max_attempts
                     attempt_count += 1

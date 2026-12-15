@@ -8,8 +8,11 @@ from uuid import uuid4
 
 import pytest
 from inspect_ai.agent import AgentAttempts, AgentState, as_tool
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
 from inspect_ai.log._transcript import Transcript, init_transcript
 from inspect_ai.model import (
+    ChatMessage,
     ChatMessageAssistant,
     ChatMessageSystem,
     ChatMessageUser,
@@ -36,6 +39,8 @@ from inspect_swe import codex_cli
 from inspect_swe._codex_cli import codex_cli as adapter
 from inspect_swe._codex_cli._events.consumer import CodexConsumer
 
+from tests.conftest import emit_model_event
+
 WORKSPACE = "/workspace"
 CALLER_HOME = "/workspace/codex data"
 SESSION_ID = "18e430c0-c8b0-4370-bc9b-dc088173df61"
@@ -56,6 +61,10 @@ class CodexSandbox:
         self.install = AsyncMock(return_value="/bin/codex")
         self.sandbox = AsyncMock(spec=SandboxEnvironment)
         self.reported_id: str | None = None
+        # the fake agent reports its session only after its model request
+        self.delay_session = False
+        self.sink: Any = None
+        self.messages: list[ChatMessage] = []
 
     async def exec(self, cmd: list[str], **kwargs: Any) -> ExecResult[str]:
         if cmd[:2] == ["sh", "-c"] and "find_session_files" in cmd[2]:
@@ -92,8 +101,14 @@ class CodexSandbox:
         reported = session_id if self.reported_id is None else self.reported_id
 
         async def events() -> AsyncIterator[ExecOutput]:
-            yield ExecStdout(data='{"type":"thread.started",')
-            yield ExecStdout(data=f'"thread_id":"{reported}"}}\n')
+            if not self.delay_session:
+                yield ExecStdout(data='{"type":"thread.started",')
+                yield ExecStdout(data=f'"thread_id":"{reported}"}}\n')
+            assert self.sink is not None
+            emit_model_event(self.sink, self.messages)
+            if self.delay_session:
+                yield ExecStdout(data='{"type":"thread.started",')
+                yield ExecStdout(data=f'"thread_id":"{reported}"}}\n')
             yield ExecCompleted(exit_code=0)
 
         return events()
@@ -123,6 +138,8 @@ def codex_sandbox(monkeypatch: pytest.MonkeyPatch) -> CodexSandbox:
     async def fake_bridge(
         state: AgentState, **kwargs: Any
     ) -> AsyncIterator[SimpleNamespace]:
+        stub.sink = kwargs["model_event_sink"]
+        stub.messages = list(state.messages)
         yield SimpleNamespace(
             state=state, port=kwargs["port"], mcp_server_configs=stub.mcp_server_configs
         )
@@ -147,6 +164,28 @@ def first_turn() -> AgentState:
             ChatMessageUser(content="First task"),
         ]
     )
+
+
+@pytest.mark.parametrize("delay_session", [False, True], ids=["ordered", "delayed"])
+async def test_codex_model_events_record_native_session(
+    codex_sandbox: CodexSandbox, delay_session: bool
+) -> None:
+    codex_sandbox.delay_session = delay_session
+    agent = codex_cli(cwd=WORKSPACE, home_dir=CALLER_HOME)
+    await agent(first_turn())
+    await agent(followup_turn())
+
+    owned = next(path for path in codex_sandbox.files if "/sessions/" in path)
+    session_id = PurePosixPath(owned).stem[-36:]
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        session_id,
+        session_id,
+    ]
 
 
 async def test_codex_writes_private_home_as_the_agent_user(

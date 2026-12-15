@@ -25,12 +25,22 @@ from typing import Any, AsyncIterator
 import anyio
 import pytest
 from inspect_ai.agent import AgentAttempts, AgentState
-from inspect_ai.model import ChatMessageAssistant, ChatMessageSystem, ChatMessageUser
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
+from inspect_ai.log._transcript import Transcript, init_transcript
+from inspect_ai.model import (
+    ChatMessage,
+    ChatMessageAssistant,
+    ChatMessageSystem,
+    ChatMessageUser,
+)
 from inspect_ai.scorer import Score
 from inspect_ai.tool._mcp._config import MCPServerConfigHTTP
 from inspect_ai.util import ExecResult, Store
 from inspect_ai.util._sandbox import ExecRemoteAwaitableOptions
 from inspect_ai.util._store import init_subtask_store
+
+from tests.conftest import emit_model_event
 
 # the package re-exports the agent function under the module's name
 opencode_module = importlib.import_module("inspect_swe._opencode.opencode")
@@ -50,6 +60,8 @@ class FakeSandbox:
         self.help_options: list[dict[str, Any]] = []
         self.omit_session = False
         self.reported_session: str | None = None
+        self.sink: Any = None
+        self.messages: list[ChatMessage] = []
 
     async def exec(self, cmd: list[str], **kwargs: Any) -> ExecResult[str]:
         if cmd[:2] == ["bash", "-c"] and "HOME" in cmd[2]:
@@ -106,6 +118,8 @@ class FakeSandbox:
             else f"ses_fake{len(self.exec_remote_calls)}"
         )
         self.sessions.add(session_id)
+        assert self.sink is not None
+        emit_model_event(self.sink, self.messages)
         stdout = "OpenCode startup\n{}\n"
         if not self.omit_session:
             stdout += json.dumps(
@@ -137,8 +151,10 @@ def opencode_sandbox(monkeypatch: pytest.MonkeyPatch) -> FakeSandbox:
 
     @asynccontextmanager
     async def fake_bridge(
-        state: AgentState, *, port: int, **_: Any
+        state: AgentState, *, port: int, **kwargs: Any
     ) -> AsyncIterator[FakeBridge]:
+        sbox.sink = kwargs["model_event_sink"]
+        sbox.messages = list(state.messages)
         yield FakeBridge(state, port)
 
     async def fake_cwd(*_: Any) -> str:
@@ -158,6 +174,33 @@ def run_opencode(sbox: FakeSandbox, messages: list[Any], **kwargs: Any) -> FakeS
     agent = opencode_module.opencode(**kwargs)
     anyio.run(agent, AgentState(messages=messages))
     return sbox
+
+
+def test_opencode_model_events_record_native_session(
+    opencode_sandbox: FakeSandbox,
+) -> None:
+    init_transcript(Transcript())
+    sbox = run_opencode(opencode_sandbox, [ChatMessageUser(content=PROMPT)])
+    (session_id,) = sbox.sessions
+    run_opencode(
+        sbox,
+        [
+            ChatMessageUser(content=PROMPT),
+            ChatMessageAssistant(content="right"),
+            ChatMessageUser(content="Again"),
+        ],
+        resume_session_id=session_id,
+    )
+
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        session_id,
+        session_id,
+    ]
 
 
 def test_prompt_is_delivered_on_stdin_not_argv(opencode_sandbox: FakeSandbox) -> None:

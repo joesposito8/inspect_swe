@@ -67,6 +67,8 @@ Reuse the same `deepseek_harness()` agent instance for follow-up turns within a 
 
 To resume an existing session on the first headless call, pass its native ID as `resume_session_id`. Use the `session-<uuid>` reported by `dsh` and the original sandbox, working directory, and `DSH_HOME`. The default is `$HOME/.dsh-inspect`, using a nonempty `HOME` from `env` when supplied. For sessions created with an earlier version that stored state under the sandbox account's home despite a `HOME` override, set `DSH_HOME` to the original native directory. The agent raises before launch if it cannot find the session.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`, sub-agent requests included. An `InfoEvent` from `deepseek_harness` marks each launch with the same ID. A new session's ID is known only once the launch exits, so a first launch's events carry the ID once that launch ends.
+
 ## Sub-Agents
 
 `dsh` can delegate: its `subagent` tool starts a fresh child agent, `subagent_fork` one that inherits the conversation so far, and `send_message` gives a child that has finished more work. Every child runs in the background. The call returns as soon as the child has started, and its answer reaches the parent later as a notice.

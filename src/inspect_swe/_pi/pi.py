@@ -42,7 +42,11 @@ from inspect_swe._util.agentcontext import ModelFilter, classify_filter
 from inspect_swe._util.centaur import CentaurOptions, run_centaur
 from inspect_swe._util.identity import refuse_sandbox_identity
 from inspect_swe._util.messages import build_user_prompt, system_texts
-from inspect_swe._util.model_event_sink import in_filter_generation, mark_started
+from inspect_swe._util.model_event_sink import (
+    SessionEvents,
+    in_filter_generation,
+    mark_started,
+)
 from inspect_swe._util.sandbox import (
     check_agent_launch_limits,
     next_bridge_port,
@@ -89,6 +93,7 @@ def pi_classifier(
 class PiEventSink:
     def __init__(self) -> None:
         self.last_stop_reason: StopReason | None = None
+        self.sessions = SessionEvents("pi")
 
     def _is_root(self, event: ModelEvent) -> bool:
         context = current_agent_bridge_context()
@@ -106,6 +111,7 @@ class PiEventSink:
     def on_pending(self, event: ModelEvent) -> None:
         if self._is_root(event=event):
             self.last_stop_reason = None
+        self.sessions.stamp(event)
         transcript()._event(event)
 
     def on_filter_output(
@@ -397,6 +403,7 @@ def pi(
                             raise missing_session_error("Pi")
                         await _require_session(sbox, pi_dir, user, native_id)
                     check_agent_launch_limits()
+                    sink.sessions.begin_launch(native_id)
                     result = await sbox.exec_remote(
                         cmd=[
                             "bash",
@@ -432,6 +439,8 @@ def pi(
                         native_id = await _journal_session_id(sbox, journal, user)
                         if native_id is None:
                             raise missing_session_error("Pi", journal)
+                    sink.sessions.record_session(native_id)
+                    sink.sessions.end_launch()
                     session["id"] = native_id
                     # Keep the previous owner until a launch produces a scoreable turn.
                     store().set(key=session_key, value=session)

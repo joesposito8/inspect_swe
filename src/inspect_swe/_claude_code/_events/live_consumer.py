@@ -108,6 +108,7 @@ from inspect_ai.util._span import current_span_id
 
 from ..._util.model_event_sink import (
     Decision,
+    SessionEvents,
     in_filter_generation,
     mark_started,
     remember_decision,
@@ -229,6 +230,8 @@ class LiveConsumer(ModelEventSink):
         # `reset()` like the slug canary.
         self._subagent_flag_drift_warned = False
 
+        self.sessions = SessionEvents("claude_code")
+
     @property
     def last_stop_reason(self) -> StopReason | None:
         """Stop reason of the last completed model event this attempt."""
@@ -270,6 +273,7 @@ class LiveConsumer(ModelEventSink):
         self._detached_prompts.clear()
         self._emitted_events.clear()
         self._last_stop_reason = None
+        self.sessions.end_launch()
 
     # ------------------------------------------------------------------
     # ModelEventSink callbacks (called from the bridge)
@@ -284,6 +288,7 @@ class LiveConsumer(ModelEventSink):
         if not started(self):
             event.span_id = self._start(event.input)
         self._emitted_events.add(id(event))
+        self.sessions.stamp(event)
         transcript()._event(event)
 
     def on_complete(self, event: ModelEvent) -> None:

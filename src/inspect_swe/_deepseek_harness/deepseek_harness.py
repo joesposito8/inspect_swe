@@ -376,6 +376,7 @@ def deepseek_harness(
                     if session_id is not None or attempt_count:
                         await _require_session(sbox, dsh_home, session_id, user)
                     check_agent_launch_limits()
+                    consumer.sessions.begin_launch(session_id)
                     result = await sbox.exec_remote(
                         cmd=[
                             "bash",
@@ -416,6 +417,7 @@ def deepseek_harness(
                     )
                     session_id = session_id or reported_session_id
                     if session_id is not None:
+                        consumer.sessions.record_session(session_id)
                         store().set(session_key, session_id)
 
                     _apply_root_generation(bridge.state, consumer)

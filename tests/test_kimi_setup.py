@@ -15,6 +15,9 @@ from uuid import uuid4
 import anyio
 import pytest
 from inspect_ai.agent import AgentAttempts, AgentState
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
+from inspect_ai.log._transcript import Transcript, init_transcript
 from inspect_ai.model import (
     ChatMessage,
     ChatMessageAssistant,
@@ -51,7 +54,7 @@ from inspect_swe._kimi_code.kimi_code import (
 )
 from inspect_swe._util.agentcontext import is_legacy_str_filter as _is_legacy_str_filter
 
-from tests.conftest import skip_if_github_action
+from tests.conftest import emit_model_event, skip_if_github_action
 
 _LATEST_JSON = json.dumps({"schemaVersion": 1, "version": "0.21.1"})
 _MANIFEST_JSON = json.dumps(
@@ -79,6 +82,8 @@ class KimiSandbox:
         self.lookup_error = False
         self.write_users: dict[str, str | None] = {}
         self.mcp_server_configs: list[MCPServerConfigHTTP] = []
+        self.sink: Any = None
+        self.messages: list[ChatMessage] = []
 
     async def exec(self, cmd: list[str], **_kwargs: Any) -> ExecResult[str]:
         if cmd == ["bash", "-c", 'echo "$HOME"']:
@@ -118,6 +123,8 @@ class KimiSandbox:
             journal = _journal(home, f"session_{uuid4()}")
             self.files[journal] = "Native journal"
             self.files[str(PurePosixPath(journal).parents[2] / "state.json")] = "{}"
+        assert self.sink is not None
+        emit_model_event(self.sink, self.messages)
         return ExecResult(True, 0, "Fixture answer", "")
 
 
@@ -130,6 +137,8 @@ def kimi_sandbox(monkeypatch: pytest.MonkeyPatch) -> KimiSandbox:
     async def bridge(
         state: AgentState, **kwargs: Any
     ) -> AsyncIterator[SimpleNamespace]:
+        sandbox.sink = kwargs["model_event_sink"]
+        sandbox.messages = list(state.messages)
         yield SimpleNamespace(
             state=state,
             port=kwargs["port"],
@@ -219,6 +228,27 @@ async def test_kimi_follow_up_selects_the_owned_journal(
     cmd, resumed_home = kimi_sandbox.launches[1]
     assert resumed_home == home
     assert cmd[-4:] == ["--session", owned, "-p", "Next task"]
+
+
+async def test_kimi_model_events_record_native_session(
+    kimi_sandbox: KimiSandbox,
+) -> None:
+    init_transcript(Transcript())
+    agent = kimi_code(cwd="/workspace", max_context_size=2000)
+    await agent(_kimi_turn())
+    await agent(_kimi_turn(follow_up=True))
+
+    (journal,) = [file for file in kimi_sandbox.files if file.endswith("/wire.jsonl")]
+    owned = PurePosixPath(journal).parents[2].name
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        owned,
+        owned,
+    ]
 
 
 async def test_kimi_uses_effective_home_for_fresh_and_resumed_state(

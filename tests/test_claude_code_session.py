@@ -9,8 +9,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from inspect_ai.agent import Agent, AgentAttempts, AgentState
+from inspect_ai.event import InfoEvent, ModelEvent
+from inspect_ai.log import transcript
 from inspect_ai.log._transcript import Transcript, init_transcript
-from inspect_ai.model import ChatMessageAssistant, ChatMessageSystem, ChatMessageUser
+from inspect_ai.model import (
+    ChatMessage,
+    ChatMessageAssistant,
+    ChatMessageSystem,
+    ChatMessageUser,
+)
 from inspect_ai.scorer import Score
 from inspect_ai.tool import MCPServerConfigHTTP
 from inspect_ai.util import (
@@ -27,6 +34,8 @@ from inspect_swe import claude_code
 from inspect_swe._claude_code import claude_code as adapter
 from inspect_swe._claude_code.claude_code import _seed_claude_config
 
+from tests.conftest import emit_model_event
+
 SAVED_ID = "18e430c0-c8b0-4370-bc9b-dc088173df61"
 
 
@@ -42,6 +51,8 @@ class ClaudeSandbox:
         self.launch_envs: list[dict[str, str]] = []
         self.on_launch = AsyncMock(return_value=0)
         self.mcp_server_configs: list[MCPServerConfigHTTP] = []
+        self.sink: Any = None
+        self.messages: list[ChatMessage] = []
 
     def journal(self, session_id: str) -> Path:
         return self.project / f"{session_id}.jsonl"
@@ -83,6 +94,8 @@ class ClaudeSandbox:
         exit_code = await self.on_launch(flag, session_id)
 
         async def events() -> AsyncIterator[ExecOutput]:
+            assert self.sink is not None
+            emit_model_event(self.sink, self.messages)
             yield ExecCompleted(exit_code=exit_code)
 
         return events()
@@ -121,6 +134,8 @@ def claude_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ClaudeSan
     async def fake_bridge(
         state: AgentState, **kwargs: Any
     ) -> AsyncIterator[SimpleNamespace]:
+        stub.sink = kwargs["model_event_sink"]
+        stub.messages = list(state.messages)
         yield SimpleNamespace(
             state=state, port=kwargs["port"], mcp_server_configs=stub.mcp_server_configs
         )
@@ -170,6 +185,23 @@ async def test_claude_code_resumes_each_samples_own_session(
     assert len({launch[1] for launch in starts}) == 3
     assert [launch[:2] for launch in claude_sandbox.launches[3:]] == [
         ["--resume", launch[1]] for launch in starts
+    ]
+
+
+async def test_claude_code_model_events_record_each_agents_own_session(
+    claude_sandbox: ClaudeSandbox,
+) -> None:
+    for run in (claude_sandbox.agent(), claude_sandbox.agent()):
+        init_subtask_store(Store())
+        await run(first_turn())
+
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        launch[1] for launch in claude_sandbox.launches
     ]
 
 
@@ -302,6 +334,12 @@ async def test_claude_code_refuses_session_removed_while_waiting_for_mcp(
     ):
         await run(first_turn())
     assert len(claude_sandbox.launches) == 1
+    # the refused retry records no launch of its own
+    assert [
+        event.data
+        for event in transcript().history.events_from(0)
+        if isinstance(event, InfoEvent) and event.source == "claude_code"
+    ] == [{"session_id": claude_sandbox.launches[0][1]}]
 
 
 async def test_claude_code_checkpoint_restore_preserves_another_samples_retry(

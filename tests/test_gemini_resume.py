@@ -12,8 +12,11 @@ from uuid import uuid4
 import anyio
 import pytest
 from inspect_ai.agent import AgentAttempts, AgentState
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
 from inspect_ai.log._transcript import Transcript, init_transcript
 from inspect_ai.model import (
+    ChatMessage,
     ChatMessageAssistant,
     ChatMessageSystem,
     ChatMessageUser,
@@ -39,6 +42,8 @@ from inspect_ai.util._limit import record_model_usage
 from inspect_ai.util._store import init_subtask_store
 from inspect_swe import gemini_cli
 
+from tests.conftest import emit_model_event
+
 adapter = importlib.import_module("inspect_swe._gemini_cli.gemini_cli")
 
 WORKSPACE = "/workspace"
@@ -53,6 +58,10 @@ class GeminiSandbox:
         self.launches: list[tuple[list[str], str, str]] = []
         self.sessions: set[tuple[str, str, str]] = set()
         self.mcp_server_configs: list[MCPServerConfigHTTP] = []
+        # the fake agent reports its session only after its model request
+        self.delay_session = False
+        self.sink: Any = None
+        self.messages: list[ChatMessage] = []
 
     async def exec(self, cmd: list[str], **kwargs: Any) -> ExecResult[str]:
         if cmd[0] == "/bin/node":
@@ -84,8 +93,18 @@ class GeminiSandbox:
         self.sessions.add((home, sid, options.cwd))
 
         async def events() -> AsyncIterator[ExecOutput]:
-            yield ExecStdout(data='{"type":"init",')
-            yield ExecStdout(data=f'"session_id":"{sid}"}}\n')
+            started = (
+                ExecStdout(data='{"type":"init",'),
+                ExecStdout(data=f'"session_id":"{sid}"}}\n'),
+            )
+            if not self.delay_session:
+                for chunk in started:
+                    yield chunk
+            assert self.sink is not None
+            emit_model_event(self.sink, self.messages)
+            if self.delay_session:
+                for chunk in started:
+                    yield chunk
             yield ExecCompleted(exit_code=0)
 
         return events()
@@ -105,6 +124,8 @@ def gemini_sandbox(monkeypatch: pytest.MonkeyPatch) -> GeminiSandbox:
     async def fake_bridge(
         state: AgentState, **kwargs: Any
     ) -> AsyncIterator[SimpleNamespace]:
+        stub.sink = kwargs["model_event_sink"]
+        stub.messages = list(state.messages)
         yield SimpleNamespace(
             state=state, port=kwargs["port"], mcp_server_configs=stub.mcp_server_configs
         )
@@ -137,6 +158,27 @@ def followup_turn() -> AgentState:
             ChatMessageUser(content="Second task"),
         ]
     )
+
+
+@pytest.mark.parametrize("delay_session", [False, True], ids=["ordered", "delayed"])
+async def test_gemini_model_events_record_native_session(
+    gemini_sandbox: GeminiSandbox, delay_session: bool
+) -> None:
+    gemini_sandbox.delay_session = delay_session
+    agent = gemini_cli(cwd=WORKSPACE, env={"GEMINI_CLI_HOME": "gemini config"})
+    await agent(first_turn())
+    await agent(followup_turn())
+
+    session_id = gemini_sandbox.launches[0][2]
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        session_id,
+        session_id,
+    ]
 
 
 async def test_gemini_settings_are_private_to_each_agent(

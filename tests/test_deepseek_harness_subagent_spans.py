@@ -1326,6 +1326,19 @@ def test_on_start_and_the_fallback_place_events_alike(
     assert [e for e in stub.events if isinstance(e, ModelEvent)][-1] is event
 
 
+def test_sub_agent_requests_carry_the_launch_session(monkeypatch: Any) -> None:
+    consumer, _ = _consumer(monkeypatch)
+    consumer.sessions.begin_launch()
+    consumer.sessions.record_session("owner-session")
+    root = conversation(root_task(TASK))
+    reply = assistant("", [delegation_call("c1", ALPHA, "alpha")])
+    _, parent = _generate(consumer, root, reply, on_start=True)
+    child = conversation(child_task(ALPHA, "alpha"))
+    assert consumer.on_start(child) == "agent-c1"
+    _, event = _generate(consumer, child, on_start=True)
+    assert parent.metadata == event.metadata == {"native_session_id": "owner-session"}
+
+
 # ---------------------------------------------------------------------------
 # 9. through the real bridge: one decision for filter and transcript
 # ---------------------------------------------------------------------------

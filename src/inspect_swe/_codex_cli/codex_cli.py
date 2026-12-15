@@ -841,6 +841,7 @@ def codex_cli(
                             sbox, home_path, session_id, identity.user
                         )
                     check_agent_launch_limits()
+                    consumer.sessions.begin_launch(session_id)
                     proc = await sbox.exec_remote(
                         cmd=["bash", "-c", 'exec 0</dev/null; "$@"', "bash"]
                         + agent_cmd,
@@ -866,6 +867,7 @@ def codex_cli(
                                 return
                             if not session_id:
                                 session_id = reported_session_id
+                                consumer.sessions.record_session(session_id)
                                 store().set(session_key, session_id)
 
                     try:

@@ -662,6 +662,7 @@ def claude_code(
                         # real time so the consumer emits agent spans and the
                         # bridge resolver sees Task prompts as they appear.
                         check_agent_launch_limits()
+                        consumer.sessions.begin_launch(session_id)
                         proc = await sbox.exec_remote(
                             cmd=["bash", "-c", 'exec 0</dev/null; "$@"', "bash"]
                             + agent_cmd,

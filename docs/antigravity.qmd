@@ -48,3 +48,5 @@ If the `google-antigravity` SDK is already importable in the sandbox image (reco
 On re-invocation (handoff back, operator follow-up), the agent resumes its own SDK conversation with the original system instructions and sends the new user turn. Each conversation has a separate database and tool-output directory, including when agent instances share a sandbox.
 
 To resume an existing session on the first headless call, pass its native ID as `resume_session_id`. Use the database filename stem under `~/.antigravity-state/session/` and the original sandbox and user. The database and its saved system instructions must be present. The agent raises before launch if it cannot find the session.
+
+Each headless launch records its conversation ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`. An `InfoEvent` from `antigravity` marks each launch with the same ID. The SDK reports a new conversation's ID only when the launch exits, so a first launch's events carry the ID once that launch ends.

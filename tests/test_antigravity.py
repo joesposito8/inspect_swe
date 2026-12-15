@@ -15,7 +15,15 @@ from uuid import UUID, uuid4
 import anyio
 import pytest
 from inspect_ai.agent import AgentState
-from inspect_ai.model import ChatMessageAssistant, ChatMessageSystem, ChatMessageUser
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
+from inspect_ai.log._transcript import Transcript, init_transcript
+from inspect_ai.model import (
+    ChatMessage,
+    ChatMessageAssistant,
+    ChatMessageSystem,
+    ChatMessageUser,
+)
 from inspect_ai.tool._mcp._config import MCPServerConfigHTTP, MCPServerConfigStdio
 from inspect_ai.util import ExecResult, SandboxEnvironment, Store
 from inspect_ai.util._store import init_subtask_store
@@ -33,6 +41,8 @@ from inspect_swe._antigravity.antigravity import (
 from inspect_swe._antigravity.sdk_runner import _confine_to_dir, load_payload
 from pydantic import ValidationError
 
+from tests.conftest import emit_model_event
+
 
 class AntigravitySandbox:
     def __init__(self) -> None:
@@ -42,6 +52,8 @@ class AntigravitySandbox:
         self.override_session_id: str | None = None
         self.private_user: str | None = None
         self.lookup_error = False
+        self.sink: object | None = None
+        self.messages: list[ChatMessage] = []
 
     async def exec(
         self, cmd: list[str], *, user: str | None, cwd: str | None = None
@@ -83,6 +95,8 @@ class AntigravitySandbox:
         session_id = payload["conversation_id"] or uuid4().hex
         self.launches.append((payload, session_id))
         self.files[f"{payload['save_dir']}/{session_id}.db"] = "SDK session"
+        assert self.sink is not None
+        emit_model_event(self.sink, self.messages)
         reported_id = (
             (self.override_session_id or session_id) if self.report_session_id else None
         )
@@ -99,6 +113,8 @@ def antigravity_sandbox(monkeypatch: pytest.MonkeyPatch) -> AntigravitySandbox:
     async def bridge(
         state: AgentState, *, port: int, **kwargs: object
     ) -> AsyncIterator[SimpleNamespace]:
+        stub.sink = kwargs["model_event_sink"]
+        stub.messages = list(state.messages)
         yield SimpleNamespace(state=state, port=port, mcp_server_configs=[])
 
     monkeypatch.setattr(adapter, "sandbox_env", lambda _: stub)
@@ -157,6 +173,31 @@ async def test_workers_resume_their_own_conversations(
         "A2",
         "B2",
         "A3",
+    ]
+
+
+async def test_model_events_record_each_workers_own_conversation(
+    antigravity_sandbox: AntigravitySandbox,
+) -> None:
+    init_transcript(Transcript())
+    alice = antigravity(cwd="/workspace")
+    ben = antigravity(cwd="/workspace")
+    await alice(_first_turn("A1"))
+    await ben(_first_turn("B1"))
+    await alice(_followup_turn("A2"))
+    await ben(_followup_turn("B2"))
+
+    [(_, alice_id), (_, ben_id), _, _] = antigravity_sandbox.launches
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        alice_id,
+        ben_id,
+        alice_id,
+        ben_id,
     ]
 
 

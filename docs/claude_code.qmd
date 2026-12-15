@@ -72,6 +72,8 @@ To resume an existing session on the first headless call, pass its journal UUID 
 
 Settings and session journals use the directory set by `CLAUDE_CONFIG_DIR` in `env`, or `$HOME/.claude` by default. To keep each session's user configuration separate, pass `isolate_config_dir=True`. This uses `$HOME/.claude-inspect/<session-id>` unless `CLAUDE_CONFIG_DIR` is set. Claude Code can still load project and managed settings.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`, sub-agent requests included. An `InfoEvent` from `claude_code` marks each launch with the same ID.
+
 ## Installation
 
 By default, the agent will download the current stable version of {{< meta agent_name >}} and copy it to the sandbox. You can override this behaviour using the `version` option:

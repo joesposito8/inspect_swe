@@ -2,7 +2,7 @@ import importlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -10,10 +10,20 @@ from uuid import uuid4
 
 import pytest
 from inspect_ai.agent import AgentState
-from inspect_ai.model import ChatMessageAssistant, ChatMessageSystem, ChatMessageUser
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
+from inspect_ai.log._transcript import Transcript, init_transcript
+from inspect_ai.model import (
+    ChatMessage,
+    ChatMessageAssistant,
+    ChatMessageSystem,
+    ChatMessageUser,
+)
 from inspect_ai.util import ExecResult, Store
 from inspect_ai.util._store import init_subtask_store
 from inspect_swe._mini_swe_agent.resumable_agent import ResumableAgent
+
+from tests.conftest import emit_model_event
 
 mini_module = importlib.import_module("inspect_swe._mini_swe_agent.mini_swe_agent")
 
@@ -27,6 +37,8 @@ class FakeSandbox:
         self.exec_remote_calls: list[dict[str, Any]] = []
         self.trajectories: set[str] = set()
         self.launch_result = ExecResult(True, 0, "", "")
+        self.sink: Any = None
+        self.messages: list[ChatMessage] = []
 
     async def exec(self, cmd: list[str], **kwargs: Any) -> ExecResult[str]:
         exists = cmd[:2] != ["test", "-f"] or cmd[2] in self.trajectories
@@ -39,6 +51,8 @@ class FakeSandbox:
         self, cmd: list[str], options: Any, stream: bool
     ) -> ExecResult[str]:
         self.exec_remote_calls.append({"cmd": cmd, "env": options.env})
+        assert self.sink is not None
+        emit_model_event(self.sink, self.messages)
         if self.launch_result.success:
             self.trajectories.add(output_trajectory(cmd))
         return self.launch_result
@@ -51,8 +65,10 @@ def mini_sandbox(monkeypatch: pytest.MonkeyPatch) -> FakeSandbox:
 
     @asynccontextmanager
     async def fake_bridge(
-        state: AgentState, **_: Any
+        state: AgentState, **kwargs: Any
     ) -> AsyncIterator[SimpleNamespace]:
+        sbox.sink = kwargs["model_event_sink"]
+        sbox.messages = list(state.messages)
         yield SimpleNamespace(state=state, port=3001)
 
     monkeypatch.setattr(mini_module, "sandbox_env", lambda *_: sbox)
@@ -82,6 +98,27 @@ async def test_mini_resumes_only_its_own_trajectory(mini_sandbox: FakeSandbox) -
     assert alice_first == alice_second
     assert alice_first != bob_first
     assert mini_sandbox.exec_remote_calls[-1]["env"]["MSWEA_RESUME"] == "true"
+
+
+async def test_mini_model_events_record_each_agents_own_session(
+    mini_sandbox: FakeSandbox,
+) -> None:
+    init_transcript(Transcript())
+    for task in ("First task", "Other task"):
+        await mini_module.mini_swe_agent(model="mockllm/model")(
+            AgentState(messages=[ChatMessageUser(content=task)])
+        )
+
+    sessions = [
+        PurePosixPath(output_trajectory(call["cmd"])).name[21:-5]
+        for call in mini_sandbox.exec_remote_calls
+    ]
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == sessions
 
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["unowned", "deleted"])

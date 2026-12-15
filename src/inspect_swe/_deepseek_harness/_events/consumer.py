@@ -90,6 +90,7 @@ from inspect_ai.util._span import current_span_id
 
 from ..._util.model_event_sink import (
     Decision,
+    SessionEvents,
     in_filter_generation,
     mark_started,
     remember_decision,
@@ -224,6 +225,8 @@ class DshConsumer(ModelEventSink):
         # belongs to a dsh process that is gone
         self._epoch = 0
 
+        self.sessions = SessionEvents(COMPACTION_SOURCE)
+
     @property
     def outer_span_id(self) -> str | None:
         """Span for main-agent attribution, resolved at emission time.
@@ -291,6 +294,7 @@ class DshConsumer(ModelEventSink):
         self._sent.clear()
         self._root = None
         self._epoch += 1
+        self.sessions.end_launch()
 
     # ------------------------------------------------------------------
     # ModelEventSink callbacks (called from the bridge)
@@ -315,6 +319,7 @@ class DshConsumer(ModelEventSink):
             )
 
         self._emitted_events.add(id(event))
+        self.sessions.stamp(event)
         transcript()._event(event)
 
     def on_complete(self, event: ModelEvent) -> None:

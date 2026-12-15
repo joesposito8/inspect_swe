@@ -46,6 +46,7 @@ from inspect_ai.util._store import init_subtask_store
 from inspect_swe import deepseek_harness
 from inspect_swe._deepseek_harness._events.consumer import DshConsumer
 
+from tests.conftest import emit_model_event
 from tests.dsh_shapes import (
     assistant,
     child_task,
@@ -324,6 +325,42 @@ def test_agents_resume_their_own_sessions(run: Run) -> None:
             ),
         )
         assert run.dsh_argv[-2:] == ["--session-id", session_id]
+
+
+def test_model_events_record_each_agents_own_session(run: Run) -> None:
+    def request(bridge: FakeBridge) -> None:
+        emit_model_event(bridge.consumer, list(bridge.state.messages))
+
+    run.sbox.on_run = request
+    alice, bob = run.agent(), run.agent()
+    first_turn = AgentState(messages=[ChatMessageUser(content=PROMPT)])
+    other_first_turn = AgentState(messages=list(first_turn.messages))
+    anyio.run(alice, first_turn)
+    run.sbox.next_session = OTHER_SESSION_ID
+    anyio.run(bob, other_first_turn)
+    for agent in (alice, bob):
+        anyio.run(
+            agent,
+            AgentState(
+                messages=[
+                    ChatMessageUser(content=PROMPT),
+                    ChatMessageAssistant(content="right"),
+                    ChatMessageUser(content="Next"),
+                ]
+            ),
+        )
+
+    events = [
+        event
+        for event in transcript().history.events_from(0)
+        if isinstance(event, ModelEvent)
+    ]
+    assert [(event.metadata or {})["native_session_id"] for event in events] == [
+        SESSION_ID,
+        OTHER_SESSION_ID,
+        SESSION_ID,
+        OTHER_SESSION_ID,
+    ]
 
 
 def test_agents_use_separate_launch_files(run: Run) -> None:

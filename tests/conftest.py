@@ -11,8 +11,16 @@ from unittest.mock import MagicMock
 
 import pytest
 from inspect_ai import eval
+from inspect_ai.agent._bridge.context import bridged_request_scope
+from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog, EvalSample
-from inspect_ai.model import ChatMessageAssistant
+from inspect_ai.model import (
+    ChatMessage,
+    ChatMessageAssistant,
+    GenerateConfig,
+    ModelOutput,
+    get_model,
+)
 from inspect_ai.model._model import _models
 from inspect_swe._util import appdirs
 
@@ -426,6 +434,33 @@ def mock_pip_download_failure() -> Any:
                 stderr="ERROR: Could not find a version that satisfies the requirement (network error)",
             )
             yield mock_run
+
+
+def emit_model_event(sink: Any, messages: list[ChatMessage]) -> ModelEvent:
+    """Complete one bridged model request through an adapter's sink, as the bridge would.
+
+    A fake bridge has no requests of its own, so a test's fake agent process
+    calls this to leave a `ModelEvent` for each model request it stands for.
+    """
+    model = get_model("mockllm/model")
+    event = ModelEvent(
+        model="mockllm/model",
+        input=messages,
+        tools=[],
+        tool_choice="none",
+        config=GenerateConfig(),
+        output=ModelOutput.from_content("mockllm/model", "An answer"),
+    )
+    with bridged_request_scope("mockllm/model"):
+        classify = getattr(sink, "classify", None)
+        if classify is not None:
+            classify(model, messages, [])
+        on_start = getattr(sink, "on_start", None)
+        if on_start is not None:
+            on_start(messages)
+        sink.on_pending(event)
+        sink.on_complete(event)
+    return event
 
 
 @pytest.fixture(autouse=True)

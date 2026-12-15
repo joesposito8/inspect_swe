@@ -24,6 +24,7 @@ from inspect_ai.model import (
     Model,
     ModelOutput,
 )
+from inspect_ai.model._model import ModelEventSink
 from inspect_ai.tool import MCPServerConfig, Tool, ToolChoice, ToolInfo
 from inspect_ai.tool._mcp._config import MCPServerConfigHTTP
 from inspect_ai.util import SandboxEnvironment, store
@@ -38,6 +39,7 @@ from inspect_swe._util.mcp_ready import (
     wait_for_mcp_endpoints,
 )
 from inspect_swe._util.messages import build_user_prompt, system_texts
+from inspect_swe._util.model_event_sink import SessionEvents
 from inspect_swe._util.path import join_path
 from inspect_swe._util.sandbox import (
     check_agent_launch_limits,
@@ -199,10 +201,12 @@ def _confine_declared_tools(
 
 
 def build_antigravity_filter(
-    filter: _ModelGenerateFilter | None,
+    filter: _ModelGenerateFilter | None, *, sink: ModelEventSink | None = None
 ) -> _ModelGenerateFilter:
     """Antigravity bridge filter: tool confinement + static root agent context."""
-    return classify_filter(_confine_declared_tools(filter), static_root_classifier)
+    return classify_filter(
+        _confine_declared_tools(filter), static_root_classifier, sink=sink
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,12 +401,13 @@ def antigravity(
             )
 
         bridge_port = next_bridge_port(sbox)
+        sessions = SessionEvents("antigravity")
 
         async with sandbox_agent_bridge(
             state,
             model=bridge_model,
             model_aliases=model_aliases,
-            filter=build_antigravity_filter(filter),
+            filter=build_antigravity_filter(filter, sink=sessions),
             sandbox=sandbox,
             retry_refusals=retry_refusals,
             port=bridge_port,
@@ -410,6 +415,7 @@ def antigravity(
             # granted unconditionally to preserve today's behaviour; a grant is
             # inert unless the CLI declares a native web tool
             web_search=True,
+            model_event_sink=sessions,
         ) as bridge:
             # ensure google-antigravity is present (skip if baked into the image)
             python = await ensure_antigravity_sdk(sbox, user, version=version)
@@ -494,6 +500,7 @@ def antigravity(
                 if not (await sbox.exec(["test", "-f", database], user=user)).success:
                     raise missing_session_error("Antigravity", conversation_id)
             check_agent_launch_limits()
+            sessions.begin_launch(conversation_id)
             result = await sbox.exec_remote(
                 cmd=spec.command,
                 options=ExecRemoteAwaitableOptions(
@@ -545,6 +552,9 @@ def antigravity(
                     f"Antigravity SDK did not report the resumed conversation {conversation_id}."
                 )
             check_reported_session_id("Antigravity", conversation_id, reported_id)
+            if reported_id is not None:
+                sessions.record_session(reported_id)
+            sessions.end_launch()
             store().set(session_key, reported_id)
             if reported_id is None:
                 logger.warning(

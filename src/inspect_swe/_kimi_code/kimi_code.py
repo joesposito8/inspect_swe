@@ -32,6 +32,7 @@ from inspect_ai.model import (
     ModelOutput,
     get_model_info,
 )
+from inspect_ai.model._model import ModelEventSink
 from inspect_ai.scorer import score
 from inspect_ai.tool import (
     MCPServerConfig,
@@ -57,6 +58,7 @@ from inspect_swe._util.mcp_ready import (
     wait_for_mcp_endpoints,
 )
 from inspect_swe._util.messages import build_user_prompt, system_texts
+from inspect_swe._util.model_event_sink import SessionEvents
 from inspect_swe._util.trace import trace
 
 from .._util.agentbinary import ensure_agent_binary_installed
@@ -156,9 +158,11 @@ def kimi_classifier(
     return AgentBridgeContext("root")
 
 
-def build_kimi_filter(filter: GenerateFilter | None) -> ModelFilter:
+def build_kimi_filter(
+    filter: GenerateFilter | None, *, sink: ModelEventSink | None = None
+) -> ModelFilter:
     """Kimi bridge filter: message cleanup + agent-context classification."""
-    delegate = classify_filter(filter, kimi_classifier)
+    delegate = classify_filter(filter, kimi_classifier, sink=sink)
 
     async def kimi_filter(
         model: Model,
@@ -318,12 +322,13 @@ def kimi_code(
 
         # determine port (shared across all agent types in the sandbox)
         port = next_bridge_port(sbox)
+        sessions = SessionEvents("kimi_code")
 
         async with sandbox_agent_bridge(
             state,
             model=bridge_model,
             model_aliases=model_aliases,
-            filter=build_kimi_filter(filter),
+            filter=build_kimi_filter(filter, sink=sessions),
             sandbox=sandbox,
             retry_refusals=retry_refusals,
             port=port,
@@ -331,6 +336,7 @@ def kimi_code(
             # granted unconditionally to preserve today's behaviour; a grant is
             # inert unless the CLI declares a native web tool
             web_search=True,
+            model_event_sink=sessions,
         ) as bridge:
             # install kimi in sandbox
             kimi_binary = await ensure_agent_binary_installed(
@@ -461,6 +467,7 @@ def kimi_code(
                     if session_id is not None:
                         await _require_session(sbox, kimi_home, session_id, user)
                     check_agent_launch_limits()
+                    sessions.begin_launch(session_id)
                     result = await sbox.exec_remote(
                         cmd=["bash", "-c", 'exec 0</dev/null; "$@"', "bash"]
                         + agent_cmd,
@@ -491,6 +498,8 @@ def kimi_code(
                                 "Cannot identify Kimi's newly created session."
                             )
                         session_id = PurePosixPath(created.pop()).parents[2].name
+                    sessions.record_session(session_id)
+                    sessions.end_launch()
                     store().set(session_key, session_id)
 
                     attempt_count += 1

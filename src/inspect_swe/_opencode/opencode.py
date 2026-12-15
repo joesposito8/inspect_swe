@@ -17,6 +17,7 @@ from inspect_ai.agent import (
     sandbox_agent_bridge,
 )
 from inspect_ai.model import GenerateFilter, Model
+from inspect_ai.model._model import ModelEventSink
 from inspect_ai.scorer import score
 from inspect_ai.tool import MCPServerConfig, Skill, Tool, install_skills, read_skills
 from inspect_ai.tool._mcp._config import MCPServerConfigHTTP
@@ -38,6 +39,7 @@ from inspect_swe._util.mcp_ready import (
     wait_for_mcp_endpoints,
 )
 from inspect_swe._util.messages import build_user_prompt, system_texts
+from inspect_swe._util.model_event_sink import SessionEvents
 from inspect_swe._util.sandbox import (
     check_agent_launch_limits,
     next_bridge_port,
@@ -324,6 +326,8 @@ def build_opencode_filter(
     opencode_model: str,
     subagent_sentinel: str | None,
     small_model_sentinel: str | None,
+    *,
+    sink: ModelEventSink | None = None,
 ) -> ModelFilter:
     """OpenCode bridge filter: agent-context classification by requested slug.
 
@@ -341,7 +345,9 @@ def build_opencode_filter(
     if small_model_sentinel is not None:
         kind_by_slug[_bare_model_id(small_model_sentinel)] = "utility"
 
-    return classify_filter(filter, slug_map_classifier({root_slug}, kind_by_slug))
+    return classify_filter(
+        filter, slug_map_classifier({root_slug}, kind_by_slug), sink=sink
+    )
 
 
 def subagent_model_aliases(
@@ -515,9 +521,6 @@ def opencode(
     agent_context_config, subagent_sentinel, small_model_sentinel = (
         build_opencode_config_overrides(provider_id, opencode_model)
     )
-    opencode_filter = build_opencode_filter(
-        filter, opencode_model, subagent_sentinel, small_model_sentinel
-    )
     bridge_aliases = subagent_model_aliases(
         model_aliases, opencode_model, subagent_sentinel
     )
@@ -534,6 +537,7 @@ def opencode(
 
         # determine port (shared across all agent types in the sandbox)
         port = next_bridge_port(sandbox_env(sandbox))
+        sessions = SessionEvents("opencode")
 
         bridge_model = f"inspect/{model}" if model is not None else "inspect"
 
@@ -545,7 +549,13 @@ def opencode(
             # sentinels like any unaliased slug (`resolve_inspect_model`), and
             # resolves `inspect/<role>` names that `get_model(model)` would not
             model_aliases=bridge_aliases,
-            filter=opencode_filter,
+            filter=build_opencode_filter(
+                filter,
+                opencode_model,
+                subagent_sentinel,
+                small_model_sentinel,
+                sink=sessions,
+            ),
             sandbox=sandbox,
             retry_refusals=retry_refusals,
             port=port,
@@ -553,6 +563,7 @@ def opencode(
             # granted unconditionally to preserve today's behaviour; a grant is
             # inert unless the CLI declares a native web tool
             web_search=True,
+            model_event_sink=sessions,
         ) as bridge:
             # resolve sandbox
             sbox = sandbox_env(sandbox)
@@ -784,6 +795,7 @@ def opencode(
                                     f"Cannot resume OpenCode: instructions for {session_id} changed during setup."
                                 )
                     check_agent_launch_limits()
+                    sessions.begin_launch(session_id)
                     result = await sbox.exec_remote(
                         cmd=agent_cmd,
                         options=ExecRemoteAwaitableOptions(
@@ -833,6 +845,8 @@ def opencode(
                                 raise RuntimeError(
                                     f"Cannot save instructions for OpenCode session {session_id}."
                                 )
+                    sessions.record_session(session_id)
+                    sessions.end_launch()
                     store().set(session_key, session_id)
                     store().set(instructions_key, instruction_file is not None)
 

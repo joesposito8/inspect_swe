@@ -147,6 +147,16 @@ def test_on_pending_leaves_the_span_on_start_chose(monkeypatch: Any) -> None:
     assert all(event in stub.events for event in attempts)
 
 
+def test_sub_agent_requests_carry_the_launch_session(monkeypatch: Any) -> None:
+    consumer, _, _ = _spawned(monkeypatch)
+    consumer.sessions.begin_launch()
+    consumer.sessions.record_session("owner-session")
+    for input in (REQUESTS["sub-agent"], REQUESTS["main"]):
+        event = _model_event(input)
+        contextvars.copy_context().run(consumer.on_pending, event)
+        assert event.metadata == {"native_session_id": "owner-session"}
+
+
 def test_without_on_start_on_pending_attributes_as_before(monkeypatch: Any) -> None:
     consumer, _, _ = _spawned(monkeypatch)
     event = _model_event(REQUESTS["sub-agent"])

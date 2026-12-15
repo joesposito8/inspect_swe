@@ -44,6 +44,8 @@ Pass the previous turn's state back to the same `mini_swe_agent()` instance to r
 
 To resume an existing session on the first headless call, pass its native ID as `resume_session_id`. Use the UUID in `/var/tmp/.mini-swe-trajectory-<uuid>.json` and supply the new task. The agent raises before launch if it cannot find the session.
 
+Each headless launch records its session ID on every `ModelEvent` it produces, in `metadata["native_session_id"]`. An `InfoEvent` from `mini_swe_agent` marks each launch with the same ID.
+
 ## Installation
 
 By default, the agent will install the current stable version of {{< meta agent_name >}} in the sandbox via Python wheels. You can override this behaviour using the `version` option:
